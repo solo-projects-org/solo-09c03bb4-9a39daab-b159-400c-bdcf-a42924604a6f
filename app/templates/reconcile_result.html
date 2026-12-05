@@ -1,0 +1,184 @@
+{% extends "base.html" %}
+{% block title %}对账 #{{ recon.recon_id }} · 月度对账{% endblock %}
+{% block content %}
+<div class="card">
+  <h2>对账记录 #{{ recon.recon_id }}
+    {% if recon.status == 'complete' %}
+      <span class="tag latest">已按钉住状态出差额</span>
+    {% else %}
+      <span class="tag warn-tag">范围内有缺日 · 暂不给差额</span>
+    {% endif %}
+  </h2>
+  <div class="detail-grid">
+    <div class="box"><div class="k">对账首尾日期（UTC）</div>
+      <div class="v" style="font-size:15px" class="mono">{{ recon.start_date }} ~ {{ recon.end_date }}</div></div>
+    <div class="box"><div class="k">提交的入账批号条目</div><div class="v">{{ recon.entries|length }} 条（含重复）</div></div>
+    <div class="box"><div class="k">状态钉住时间 (UTC)</div><div class="v" style="font-size:14px">{{ recon.state.pinned_at or recon.created_at }}</div></div>
+    <div class="box"><div class="k">记录创建时间 (UTC)</div><div class="v" style="font-size:14px">{{ recon.created_at }}</div></div>
+  </div>
+  <div class="row small">
+    <a class="btn secondary" href="{{ url_for('reconcile_form') }}">新建对账</a>
+    <a class="btn secondary" href="{{ url_for('batches_list') }}">日批列表</a>
+  </div>
+  <div class="note">
+    本记录在提交时一次性钉住范围内各日的最新批次选择（见文末“已发布状态快照”）。
+    此后即使同日发布新版，本结果仍按当时状态与所填批号计算，不会被改写；
+    旧批次明细始终可按批号下载。
+  </div>
+</div>
+
+{% if recon.status == 'missing_days' %}
+<div class="card">
+  <h2>缺日清单（{{ recon.missing_days|length }} 天尚未发布任何日批）</h2>
+  <div class="row" style="gap:8px">
+    {% for d in recon.missing_days %}
+      <a class="tag warn-tag" style="font-size:13px;padding:3px 10px"
+         href="{{ url_for('day_workbench', date_text=d) }}">{{ d }} 去发布 →</a>
+    {% endfor %}
+  </div>
+  <div class="flash warn" style="margin-top:14px">
+    范围内存在尚未发布的 UTC 日期，按口径<strong>本次暂不给出差额</strong>。
+    请先补齐上述缺日的日批发布，再用同一首尾日期重新建立对账。
+  </div>
+</div>
+{% endif %}
+
+{% if recon.status == 'complete' and recon.result %}
+{% set diag = recon.result.diagnostics %}
+{% if diag.duplicate_entries or diag.non_latest_entries or diag.days_without_booking %}
+<div class="card">
+  <h2>入账核对提示</h2>
+  {% if diag.duplicate_entries %}
+  <div class="flash warn">
+    <strong>同一批号多次入账：</strong>
+    {% for no, cnt in diag.duplicate_entries.items() %}
+      <a class="mono" href="{{ url_for('batch_detail', batch_no=no) }}">{{ no }}</a> 填写 {{ cnt }} 次
+      {% if not loop.last %}；{% endif %}
+    {% endfor %}
+    （已按填写次数累计入账合计；若属重复导账，差额为负即应冲回。）
+  </div>
+  {% endif %}
+  {% if diag.non_latest_entries %}
+  <div class="flash warn">
+    <strong>使用了非当日最新批次（可能把同一天新旧批次都入账）：</strong>
+    <table style="margin-top:6px">
+      <thead><tr><th>填写次序</th><th>入账批号</th><th>发布日</th><th>当日最新批号</th></tr></thead>
+      <tbody>
+      {% for item in diag.non_latest_entries %}
+        <tr>
+          <td>#{{ item.order }}</td>
+          <td><a class="mono" href="{{ url_for('batch_detail', batch_no=item.batch_no) }}">{{ item.batch_no }}</a>
+              <span class="tag old">旧版</span></td>
+          <td class="mono">{{ item.date }}</td>
+          <td><a class="mono" href="{{ url_for('batch_detail', batch_no=item.latest_batch_no) }}">{{ item.latest_batch_no }}</a>
+              <span class="tag latest">最新</span></td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+  {% if diag.days_without_booking %}
+  <div class="flash error">
+    <strong>范围内整日没有填写任何入账批号（可能漏入账/漏导）：</strong>
+    {{ diag.days_without_booking|join('、') }}
+    （这些日的最新批次全额计入“各日最新批次合计”，表现为正的应补扣。）
+  </div>
+  {% endif %}
+</div>
+{% endif %}
+
+<div class="card">
+  <h2>按末端应补扣户·分钟</h2>
+  <p class="small muted">
+    应补扣 = 范围内各日<strong>最新批次</strong>该末端户·分钟合计 − 所填批号
+    （同一批重复填写按多次）原明细户·分钟合计。
+    正数（红）表示账上少扣、应补扣；负数（蓝）表示入账多于最新口径（重复/旧批重导），应冲回；0 为一致。
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>末端</th>
+        <th class="num">各日最新批次合计<br>户·分钟</th>
+        <th class="num">实际入账合计<br>户·分钟（含重复）</th>
+        <th class="num">应补扣<br>户·分钟</th>
+        <th class="num">最新口径累计<br>失电分钟</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in recon.result.rows %}
+      <tr>
+        <td class="mono"><strong>{{ row.leaf }}</strong></td>
+        <td class="num">{{ row.latest_household_minutes|num }}</td>
+        <td class="num">{{ row.booked_household_minutes|num }}</td>
+        <td class="num {{ 'diff-pos' if row.adjust_household_minutes > 0 else ('diff-neg' if row.adjust_household_minutes < 0 else 'diff-zero') }}">
+          {{ row.adjust_household_minutes|signed_num }}
+        </td>
+        <td class="num">{{ row.latest_outage_minutes|num }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+    <tfoot>
+      <tr>
+        <td><strong>合计</strong></td>
+        <td class="num"><strong>{{ recon.result.totals.latest_household_minutes|num }}</strong></td>
+        <td class="num"><strong>{{ recon.result.totals.booked_household_minutes|num }}</strong></td>
+        <td class="num {{ 'diff-pos' if recon.result.totals.adjust_household_minutes > 0 else ('diff-neg' if recon.result.totals.adjust_household_minutes < 0 else 'diff-zero') }}">
+          <strong>{{ recon.result.totals.adjust_household_minutes|signed_num }}</strong>
+        </td>
+        <td></td>
+      </tr>
+    </tfoot>
+  </table>
+</div>
+{% endif %}
+
+<div class="card">
+  <h2>实际入账批号序列（按填写次序，重复保留）</h2>
+  <table>
+    <thead><tr><th>次序</th><th>填写原文</th><th>解析批号</th><th>UTC 日</th><th>版本</th>
+      <th>依据台账</th><th class="num">该批户·分钟</th><th>原明细</th></tr></thead>
+    <tbody>
+      {% for e in recon.entries %}
+      <tr>
+        <td>#{{ e.order }}</td>
+        <td class="mono small">{{ e.raw_ref }}</td>
+        <td><a class="mono" href="{{ url_for('batch_detail', batch_no=e.batch_no) }}">{{ e.batch_no }}</a></td>
+        <td class="mono">{{ e.utc_date }}</td>
+        <td>第 {{ e.seq }} 版</td>
+        <td><span class="badge">v{{ e.ledger_version }}</span></td>
+        <td class="num">{{ e.total_household_minutes|num }}</td>
+        <td class="small"><a href="{{ url_for('download_batch_csv', batch_no=e.batch_no) }}">CSV</a></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2>本次对账钉住的已发布状态（各日最新批次）</h2>
+  <table>
+    <thead><tr><th>UTC 日</th><th class="num">当日批次数</th><th>当日全部批号</th><th>采用的最新批次</th><th>其台账版本</th></tr></thead>
+    <tbody>
+      {% for d in recon.state.days %}
+      <tr>
+        <td class="mono">{{ d.date }}</td>
+        <td class="num">{{ d.batch_count }}</td>
+        <td class="small mono">
+          {% for no in d.batch_numbers %}
+            <a href="{{ url_for('batch_detail', batch_no=no) }}">{{ no }}</a>{% if not loop.last %}，{% endif %}
+          {% else %}<span class="tag warn-tag">未发布</span>{% endfor %}
+        </td>
+        <td>
+          {% if d.latest_batch_no %}
+            <a class="mono" href="{{ url_for('batch_detail', batch_no=d.latest_batch_no) }}">{{ d.latest_batch_no }}</a>
+            <span class="tag latest">第 {{ d.latest_seq }} 版</span>
+          {% else %}<span class="tag warn-tag">缺日</span>{% endif %}
+        </td>
+        <td>{% if d.latest_ledger_version %}<span class="badge">v{{ d.latest_ledger_version }}</span>{% else %}—{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

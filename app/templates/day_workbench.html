@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+{% block title %}发布 {{ date_text }} 日明细 · 停运单复电核算{% endblock %}
+{% block content %}
+{% if reject_message %}
+<div class="flash error" role="alert"><strong>本次发布退回：</strong>{{ reject_message }}</div>
+{% endif %}
+
+<div class="card">
+  <h2>{{ date_text }}（UTC）逐末端日明细 · 发布工作台</h2>
+  <div class="detail-grid">
+    <div class="box"><div class="k">当前已提交台账</div><div class="v">v{{ snapshot.version }}</div></div>
+    <div class="box"><div class="k">台账内容指纹</div><div class="v mono small" style="font-size:12px">{{ fingerprint[:12] }}</div></div>
+    <div class="box"><div class="k">该日已有批次</div><div class="v">{{ batches|length }} 版</div></div>
+    <div class="box"><div class="k">预览末端数 / 总户数</div>
+      <div class="v">{% if preview %}{{ preview|length }} / {{ preview|sum(attribute='households') }}{% else %}—{% endif %}</div></div>
+  </div>
+  <p class="small muted">
+    下表按<strong>当前已提交台账 v{{ snapshot.version }}</strong>实时试算（尚未落批）：
+    每个末端路径上的生效停运单与 UTC 当日窗口 <span class="kbd">[{{ date_text }} 00:00, {{ date_text }}+1d 00:00)</span>
+    求交，区间合并去重后乘该版户数。发布时会把本表固化为不可变批次；
+    提交瞬间若台账版本不是 <span class="kbd">{{ snapshot.version }}</span>，发布将被退回。
+  </p>
+
+  {% if batches %}
+  <h3>该日已发布批次（旧批仍可按号下载原明细）</h3>
+  <table>
+    <thead><tr><th>批号</th><th>序号</th><th>依据台账</th><th class="num">户·分钟合计</th>
+      <th>发布时间(UTC)</th><th>备注</th><th>原明细</th></tr></thead>
+    <tbody>
+      {% for b in batches %}
+      <tr>
+        <td><a class="mono" href="{{ url_for('batch_detail', batch_no=b.batch_no) }}">{{ b.batch_no }}</a>
+            {% if loop.last %}<span class="tag latest">最新</span>{% endif %}</td>
+        <td>第 {{ b.seq }} 版</td>
+        <td><span class="badge">v{{ b.ledger_version }}</span></td>
+        <td class="num">{{ b.total_household_minutes|num }}</td>
+        <td class="small">{{ b.created_at }}</td>
+        <td class="small muted">{{ b.note or '—' }}</td>
+        <td class="small">
+          <a href="{{ url_for('download_batch_csv', batch_no=b.batch_no) }}">CSV</a>
+          · <a href="{{ url_for('download_batch_json', batch_no=b.batch_no) }}">JSON</a>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>当前台账试算预览</h2>
+  {% if preview_error %}
+  <div class="flash error">{{ preview_error }}</div>
+  {% elif preview is not none %}
+  <table>
+    <thead>
+      <tr>
+        <th>末端</th><th class="num">该版户数</th><th class="num">合并去重失电分钟</th>
+        <th class="num">户·分钟</th><th>当天合并区间 [起,止)（UTC 分钟）</th><th>路径上生效停运单</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in preview %}
+      <tr>
+        <td class="mono">{{ r.leaf }}</td>
+        <td class="num">{{ r.households }}</td>
+        <td class="num">{{ r.outage_minutes }}</td>
+        <td class="num"><strong>{{ r.household_minutes|num }}</strong></td>
+        <td class="small mono">
+          {% if r.intervals %}{% for s, e in r.intervals %}[{{ s }},{{ e }}){% if not loop.last %}<br>{% endif %}{% endfor %}
+          {% else %}<span class="muted">全天无失电</span>{% endif %}
+        </td>
+        <td class="small mono">
+          {% if r.contributions %}{{ r.contributions|map(attribute='outage_id')|join('、') }}
+          {% else %}<span class="muted">—</span>{% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+    <tfoot>
+      <tr>
+        <td colspan="3"><strong>合计（逐末端分钟之和 / 户·分钟）</strong></td>
+        <td class="num"><strong>{{ preview|sum(attribute='household_minutes')|num }}</strong></td>
+        <td colspan="2"></td>
+      </tr>
+    </tfoot>
+  </table>
+
+  <form method="post" action="{{ url_for('day_publish', date_text=date_text) }}" style="margin-top:16px">
+    <input type="hidden" name="base_version" value="{{ snapshot.version }}">
+    <div class="row">
+      <label class="small" for="note">批次备注（可选）：</label>
+      <input type="text" id="note" name="note" placeholder="如：月报第一版 / 台账更正后重发" style="min-width:260px">
+      <button type="submit">发布 {{ date_text }} 日明细（生成新批号）</button>
+      <a class="btn secondary" href="{{ url_for('batches_list') }}">返回日批列表</a>
+    </div>
+    <p class="small muted" style="margin-top:8px">
+      同一天重复发布不会覆盖旧批：每次生成新序号批号；若台账已变，本提交会被退回且不产生批次。
+    </p>
+  </form>
+  {% else %}
+  <div class="empty">无法试算：请先导入馈线树与停运单。</div>
+  {% endif %}
+</div>
+{% endblock %}

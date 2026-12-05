@@ -68,9 +68,53 @@ CREATE TABLE IF NOT EXISTS imports (
     created_at TEXT NOT NULL
 );
 
+-- UTC 日发布批次：同一 UTC 日可有多版（seq 递增），批号全局唯一、可按号下载。
+CREATE TABLE IF NOT EXISTS day_batches (
+    batch_no TEXT PRIMARY KEY,
+    utc_date TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    ledger_version INTEGER NOT NULL,
+    ledger_fingerprint TEXT NOT NULL,
+    total_leaf_minutes INTEGER NOT NULL DEFAULT 0,
+    total_household_minutes INTEGER NOT NULL DEFAULT 0,
+    leaf_count INTEGER NOT NULL DEFAULT 0,
+    note TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE (utc_date, seq)
+);
+
+-- 批次逐末端明细：发布时按当时台账版本的户数落库，之后不再改写。
+CREATE TABLE IF NOT EXISTS day_batch_leaves (
+    batch_no TEXT NOT NULL,
+    leaf TEXT NOT NULL,
+    households INTEGER NOT NULL,
+    outage_minutes INTEGER NOT NULL,
+    household_minutes INTEGER NOT NULL,
+    intervals_json TEXT NOT NULL,
+    contributions_json TEXT NOT NULL,
+    PRIMARY KEY (batch_no, leaf)
+);
+
+-- 月度对账记录：一次对账钉住一份已发布状态（state_json）与入账批号序列
+-- （entries_json 保留重复），结果存 result_json；缺日时 status='missing_days'。
+CREATE TABLE IF NOT EXISTS reconciliations (
+    recon_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    start_date TEXT NOT NULL,
+    end_date TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('complete', 'missing_days')),
+    missing_days_json TEXT NOT NULL,
+    state_json TEXT NOT NULL,
+    entries_json TEXT NOT NULL,
+    result_json TEXT,
+    created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_outages_node ON outages(node);
 CREATE INDEX IF NOT EXISTS idx_outages_status ON outages(status);
 CREATE INDEX IF NOT EXISTS idx_history_outage ON outage_history(outage_id);
+CREATE INDEX IF NOT EXISTS idx_day_batches_date ON day_batches(utc_date, seq);
+CREATE INDEX IF NOT EXISTS idx_batch_leaves_leaf ON day_batch_leaves(leaf);
+CREATE INDEX IF NOT EXISTS idx_recon_dates ON reconciliations(start_date, end_date);
 """
 
 

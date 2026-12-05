@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block title %}{{ batch.batch_no }} · 日批明细{% endblock %}
+{% block content %}
+<div class="card">
+  <h2>批次 {{ batch.batch_no }}
+    <span class="tag latest">第 {{ batch.seq }} 版</span>
+  </h2>
+  <div class="detail-grid">
+    <div class="box"><div class="k">UTC 发布日</div><div class="v">{{ batch.utc_date }}</div></div>
+    <div class="box"><div class="k">依据台账版本</div><div class="v">v{{ batch.ledger_version }}</div></div>
+    <div class="box"><div class="k">台账指纹</div><div class="v mono" style="font-size:12px">{{ batch.ledger_fingerprint }}</div></div>
+    <div class="box"><div class="k">发布时间 (UTC)</div><div class="v" style="font-size:14px">{{ batch.created_at }}</div></div>
+    <div class="box"><div class="k">末端数 / 户·分钟合计</div>
+      <div class="v">{{ batch.leaf_count }} / {{ batch.total_household_minutes|num }}</div></div>
+    <div class="box"><div class="k">备注</div><div class="v" style="font-size:13px">{{ batch.note or '—' }}</div></div>
+  </div>
+  <div class="row small">
+    <a class="btn" href="{{ url_for('download_batch_csv', batch_no=batch.batch_no) }}">下载原明细 CSV</a>
+    <a class="btn secondary" href="{{ url_for('download_batch_json', batch_no=batch.batch_no) }}">下载原明细 JSON</a>
+    <a class="btn secondary" href="{{ url_for('day_workbench', date_text=batch.utc_date) }}">打开 {{ batch.utc_date }} 发布工作台</a>
+    <a class="btn secondary" href="{{ url_for('batches_list') }}">日批列表</a>
+  </div>
+  <div class="note">
+    本页与下载文件均为发布时固化的<strong>原明细</strong>：户数取台账 v{{ batch.ledger_version }} 中该末端的版本值，
+    失电分钟为路径上生效停运单落在 {{ batch.utc_date }} UTC 当天的区间合并去重结果。
+    此后台账更正/导入或同日发布新版，都不会改写本批；当前台账为
+    <span class="badge">v{{ snapshot.version }}</span>。
+  </div>
+</div>
+
+<div class="card">
+  <h2>逐末端明细（{{ rows|length }} 个末端）</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>末端</th><th class="num">该版户数</th><th class="num">失电分钟<br>（合并去重）</th>
+        <th class="num">户·分钟</th><th>当天合并区间 [起,止)（UTC 分钟）</th>
+        <th>各生效停运单贡献区间</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in rows %}
+      <tr>
+        <td class="mono"><strong>{{ r.leaf }}</strong></td>
+        <td class="num">{{ r.households }}</td>
+        <td class="num">{{ r.outage_minutes }}</td>
+        <td class="num"><strong>{{ r.household_minutes|num }}</strong></td>
+        <td class="small mono">
+          {% if r.intervals %}{% for s, e in r.intervals %}[{{ s }},{{ e }}){% if not loop.last %}<br>{% endif %}{% endfor %}
+          {% else %}<span class="muted">0（全天不失电）</span>{% endif %}
+        </td>
+        <td class="small mono">
+          {% for c in r.contributions %}
+            <div title="节点 {{ c.node }}">{{ c.outage_id }}@{{ c.node }}:
+              {% for s, e in c.intervals %}[{{ s }},{{ e }}){% if not loop.last %},{% endif %}{% endfor %}
+            </div>
+          {% else %}<span class="muted">无</span>{% endfor %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+    <tfoot>
+      <tr>
+        <td colspan="3"><strong>合计</strong></td>
+        <td class="num"><strong>{{ batch.total_household_minutes|num }}</strong></td>
+        <td colspan="2"></td>
+      </tr>
+    </tfoot>
+  </table>
+</div>
+{% endblock %}

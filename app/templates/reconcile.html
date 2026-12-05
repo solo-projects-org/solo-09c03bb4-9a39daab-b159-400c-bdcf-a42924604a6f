@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block title %}月度对账 · 停运单复电核算{% endblock %}
+{% block content %}
+{% if error %}
+<div class="flash error" role="alert"><strong>对账未建立：</strong>{{ error }}</div>
+{% endif %}
+
+<div class="card">
+  <h2>可靠性月报前 · 停电日批对账</h2>
+  <p class="muted">
+    对账员填写<strong>首尾 UTC 日期</strong>与范围内<strong>实际入账的批号</strong>：
+    每行一个批号；<strong>同一批入账几次就填写几次</strong>（重复行按多次入账累计）。
+    一次对账在提交时钉住同一份已发布状态：取范围内各日<strong>最新批次</strong>合计，
+    减去所填批号（含重复）的原明细合计，按末端列出<strong>应补扣户·分钟</strong>。
+    范围内只要有日期尚未发布，就只列出缺日、暂不给差额。
+  </p>
+  <form method="post" action="{{ url_for('reconcile_create') }}">
+    <div class="row" style="align-items:flex-end">
+      <div>
+        <label class="small muted" for="start_date">首尾日期（UTC）起</label><br>
+        <input type="date" id="start_date" name="start_date" required
+               value="{{ form.start_date or '' }}">
+      </div>
+      <div>
+        <label class="small muted" for="end_date">止</label><br>
+        <input type="date" id="end_date" name="end_date" required
+               value="{{ form.end_date or '' }}">
+      </div>
+      <button type="submit">建立对账并计算差额</button>
+      <span class="small muted">范围最多 370 天</span>
+    </div>
+    <h3 style="margin-top:14px">范围内实际入账批号（每行一个，可重复）</h3>
+    <textarea name="batch_refs" placeholder="D20250601-001&#10;D20250602-001&#10;D20250603-002&#10;……&#10;（同一批号入账两次就再写一行）">{{ form.batch_refs or '' }}</textarea>
+    <p class="small muted">
+      也支持空格/逗号/分号分隔；批号不区分大小写。批号必须已发布，且其发布日须在首尾日期范围内；
+      找不到批号或日期越界会整体退回，不生成对账记录。
+    </p>
+  </form>
+  <div class="row small" style="margin-top:6px">
+    <span class="muted">演示快捷填充（演示库种子批次为 2025-06-01～06-09，6/3 有两版）：</span>
+    <a href="{{ url_for('reconcile_form', start_date='2025-06-01', end_date='2025-06-09',
+        batch_refs='D20250601-001\nD20250602-001\nD20250603-002\nD20250604-001\nD20250605-001\nD20250606-001\nD20250607-001\nD20250608-001\nD20250609-001') }}">
+      填充：06-01～06-09 各日最新批号（应零差额）</a>
+    <a href="{{ url_for('reconcile_form', start_date='2025-06-01', end_date='2025-06-10') }}">
+      填充：含缺日 06-10 的范围</a>
+  </div>
+</div>
+
+<div class="card">
+  <h2>历史对账记录（结果按创建时发布状态钉住）</h2>
+  {% if recent %}
+  <table>
+    <thead><tr><th>编号</th><th>首尾日期</th><th>状态</th><th>缺日 / 差额</th><th>创建时间(UTC)</th><th></th></tr></thead>
+    <tbody>
+      {% for r in recent %}
+      <tr>
+        <td>#{{ r.recon_id }}</td>
+        <td class="mono">{{ r.start_date }} ~ {{ r.end_date }}</td>
+        <td>
+          {% if r.status == 'complete' %}<span class="tag latest">已出差额</span>
+          {% else %}<span class="tag warn-tag">缺日，暂不给差额</span>{% endif %}
+        </td>
+        <td class="small">
+          {% if r.status == 'missing_days' %}
+            缺 {{ r.missing_days|length }} 天：{{ r.missing_days|join('、') }}
+          {% elif r.totals %}
+            应补扣合计
+            <span class="{{ 'diff-pos' if r.totals.adjust_household_minutes > 0 else ('diff-neg' if r.totals.adjust_household_minutes < 0 else 'diff-zero') }}">
+              {{ r.totals.adjust_household_minutes|signed_num }}
+            </span> 户·分钟
+          {% endif %}
+        </td>
+        <td class="small">{{ r.created_at }}</td>
+        <td><a href="{{ url_for('reconcile_result', recon_id=r.recon_id) }}">查看结果</a></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <div class="empty">还没有对账记录。</div>
+  {% endif %}
+</div>
+{% endblock %}

@@ -55,6 +55,36 @@
   </div>
 </div>
 
+<div class="card">
+  <h2>可靠性月报核对：UTC 日批发布与月度对账</h2>
+  <div class="grid2" style="margin-bottom:6px">
+    <div>
+      <p class="small">
+        <strong>① 按 UTC 日发布逐末端明细：</strong>用同一份已提交台账，把每个末端到电源路径上
+        生效停运单落在当天的失电分钟合并去重，再乘该版末端户数，固化为批号
+        <span class="kbd">DYYYYMMDD-NNN</span> 的不可变批次。同一天可发新版，旧批仍按号下载原明细；
+        提交时若台账已变，本次发布退回，已发批次照常供数。
+      </p>
+      <div class="row">
+        <a class="btn" href="{{ url_for('batches_list') }}">日批列表（已发布 {{ batch_count }} 批）</a>
+        <a class="btn secondary" href="{{ url_for('day_workbench', date_text='2025-06-01') }}">发布某日明细</a>
+      </div>
+    </div>
+    <div>
+      <p class="small">
+        <strong>② 月度对账：</strong>填首尾日期与实际入账批号（同一批入账几次填几次），
+        一次对账钉住同一份已发布状态：各日最新批次合计 − 实际入账合计，
+        按末端列出应补扣户·分钟；范围内有日期未发布时列出缺日、暂不给差额。
+      </p>
+      <div class="row">
+        <a class="btn" href="{{ url_for('reconcile_form') }}">新建对账（历史 {{ recon_count }} 条）</a>
+        <a class="btn secondary" href="{{ url_for('reconcile_form', start_date='2025-06-01', end_date='2025-06-09') }}">
+          演示范围 2025-06-01～06-09</a>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div class="grid2">
   <div class="card">
     <h2>导入单电源馈线树</h2>

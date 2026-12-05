@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+{% block title %}UTC 日批 · 停运单复电核算{% endblock %}
+{% block content %}
+<div class="card">
+  <h2>UTC 日发布批次</h2>
+  <p class="muted">
+    每个 UTC 日可基于<strong>同一份已提交台账</strong>发布逐末端失电明细：沿末端到电源路径，
+    把生效停运单落在当天的分钟区间<strong>合并去重</strong>，乘以该版末端户数，得到户·分钟。
+    同一天可发布新版；每个批号的明细在发布时固化，旧批始终可按号下载原明细。
+  </p>
+  <form method="get" action="{{ url_for('days_entry') }}" class="row" style="margin-top:8px">
+    <label class="small" for="date">打开某日发布工作台：</label>
+    <input type="date" id="date" name="date" value="2025-06-10">
+    <button type="submit" class="secondary">查看 / 发布该日</button>
+    <a class="small" href="{{ url_for('reconcile_form') }}">前往月度对账 →</a>
+  </form>
+  <div class="note">
+    批号规则 <span class="kbd">DYYYYMMDD-NNN</span>（NNN 为当日发布序号）。
+    发布页会带出台账版本作为提交基线；若提交前台账已被导入/更正/撤回改变，本次发布将被退回。
+  </div>
+</div>
+
+<div class="card">
+  <h2>已发布日批（{{ batches|length }} 个批次，{{ day_groups|length }} 个 UTC 日）</h2>
+  {% if day_groups %}
+  {% for day_str, day_batches in day_groups %}
+  <h3 style="margin-top:18px">
+    <a href="{{ url_for('day_workbench', date_text=day_str) }}">{{ day_str }}（UTC）</a>
+    <span class="muted small">· {{ day_batches|length }} 版</span>
+  </h3>
+  <table>
+    <thead>
+      <tr>
+        <th>批号</th><th>版本</th><th>依据台账</th><th class="num">当日户·分钟合计</th>
+        <th class="num">失电分钟合计(逐末端)</th><th>末端数</th><th>发布时间(UTC)</th><th>原明细下载</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for b in day_batches %}
+      <tr>
+        <td>
+          <a class="mono" href="{{ url_for('batch_detail', batch_no=b.batch_no) }}">{{ b.batch_no }}</a>
+          {% if loop.first %}<span class="tag latest">当日最新</span>{% else %}<span class="tag old">旧版</span>{% endif %}
+        </td>
+        <td>第 {{ b.seq }} 版</td>
+        <td><span class="badge">v{{ b.ledger_version }}</span>
+            <span class="small muted mono" title="台账内容指纹 sha256">{{ b.fingerprint_short }}</span></td>
+        <td class="num">{{ b.total_household_minutes|num }}</td>
+        <td class="num">{{ b.total_leaf_minutes|num }}</td>
+        <td class="num">{{ b.leaf_count }}</td>
+        <td class="small">{{ b.created_at }}</td>
+        <td class="small">
+          <a href="{{ url_for('download_batch_csv', batch_no=b.batch_no) }}">CSV</a>
+          &nbsp; <a href="{{ url_for('download_batch_json', batch_no=b.batch_no) }}">JSON</a>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endfor %}
+  {% else %}
+  <div class="empty">
+    还没有任何日批。先导入馈线树与停运单，然后
+    <a href="{{ url_for('day_workbench', date_text='2025-06-01') }}">打开 2025-06-01 发布工作台</a>
+    发布第一个批次。
+  </div>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>最近对账记录</h2>
+  {% if recent_recons %}
+  <table>
+    <thead><tr><th>编号</th><th>首尾日期</th><th>状态</th><th>缺日 / 差额合计</th><th>创建时间(UTC)</th><th></th></tr></thead>
+    <tbody>
+      {% for r in recent_recons %}
+      <tr>
+        <td>#{{ r.recon_id }}</td>
+        <td class="mono">{{ r.start_date }} ~ {{ r.end_date }}</td>
+        <td>
+          {% if r.status == 'complete' %}<span class="tag latest">已出差额</span>
+          {% else %}<span class="tag warn-tag">缺日，暂不给差额</span>{% endif %}
+        </td>
+        <td class="small">
+          {% if r.status == 'missing_days' %}缺 {{ r.missing_days|length }} 天：{{ r.missing_days|join('、') }}
+          {% elif r.totals %}应补扣合计
+            <span class="{{ 'diff-pos' if r.totals.adjust_household_minutes > 0 else ('diff-neg' if r.totals.adjust_household_minutes < 0 else 'diff-zero') }}">
+              {{ r.totals.adjust_household_minutes|signed_num }}
+            </span> 户·分钟
+          {% endif %}
+        </td>
+        <td class="small">{{ r.created_at }}</td>
+        <td><a href="{{ url_for('reconcile_result', recon_id=r.recon_id) }}">查看</a></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <div class="empty">还没有对账记录。<a href="{{ url_for('reconcile_form') }}">新建一次对账</a>。</div>
+  {% endif %}
+</div>
+{% endblock %}

@@ -53,6 +53,9 @@
   button { background: var(--accent); color: #fff; border: 0; border-radius: 6px;
            padding: 7px 14px; font-size: 13px; cursor: pointer; }
   button.secondary { background: #e8edf2; color: var(--text); }
+  a.btn { display: inline-block; background: var(--accent); color: #fff !important;
+          border-radius: 6px; padding: 7px 14px; font-size: 13px; text-decoration: none; }
+  a.btn.secondary { background: #e8edf2; color: var(--text) !important; }
   button.danger { background: #9b1c1c; }
   .inline-form { display: inline; }
   .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
@@ -72,6 +75,22 @@
               margin: 0 5px 0 12px; vertical-align: baseline; }
   footer { text-align: center; color: var(--muted); font-size: 12px; padding: 20px; }
   .empty { padding: 22px; text-align: center; color: var(--muted); }
+  .diff-pos { color: var(--bad); font-weight: 700; }
+  .diff-neg { color: var(--accent); font-weight: 700; }
+  .diff-zero { color: var(--ok); font-weight: 700; }
+  .tag { display: inline-block; padding: 0 7px; border-radius: 10px; font-size: 11px;
+         background: #eef2f6; color: #46566; border: 1px solid var(--line); }
+  .tag.latest { background: #e5f5eb; border-color: #a9d9b9; color: var(--ok); }
+  .tag.old { background: #f3eefc; border-color: #d6c6f2; color: #5b3a9e; }
+  .tag.warn-tag { background: var(--warn-bg); border-color: var(--warn-line); color: #6b5200; }
+  .kbd { font-family: ui-monospace, Menlo, monospace; background: #f0f3f7;
+         border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; font-size: 12px; }
+  .detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+                gap: 10px; margin: 10px 0; }
+  .detail-grid .box { background: #f8fafc; border: 1px solid var(--line); border-radius: 6px;
+                      padding: 8px 12px; }
+  .detail-grid .box .k { font-size: 11px; color: var(--muted); }
+  .detail-grid .box .v { font-size: 16px; font-weight: 700; }
 </style>
 </head>
 <body>
@@ -79,6 +98,8 @@
   <h1>停运单复电核算台账</h1>
   <nav>
     <a href="{{ url_for('index') }}">台账与导入</a>
+    <a href="{{ url_for('batches_list') }}">UTC 日批</a>
+    <a href="{{ url_for('reconcile_form') }}">月度对账</a>
     <a href="{{ url_for('outages_list') }}">停运单查询</a>
     <a href="{{ url_for('history_page') }}">变更历史</a>
   </nav>

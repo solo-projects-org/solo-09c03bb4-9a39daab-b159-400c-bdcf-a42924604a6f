@@ -11,6 +11,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
+COPY samples ./samples
 
 RUN mkdir -p /app/data && chown -R appuser:appuser /app
 USER appuser
@@ -25,4 +26,5 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=4)"
 
-CMD ["gunicorn", "app.web:create_app()", "--bind", "0.0.0.0:8080", "--workers", "2", "--threads", "4", "--timeout", "60", "--access-logfile", "-"]
+# 启动前幂等播种演示台账与 UTC 日批（台账/批次已存在则跳过），随后启动 gunicorn。
+CMD ["sh", "-c", "python -m app.seed && exec gunicorn app.web:create_app() --bind 0.0.0.0:8080 --workers 2 --threads 4 --timeout 60 --access-logfile -"]

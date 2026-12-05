@@ -7,7 +7,7 @@ import io
 import json
 import os
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from werkzeug.exceptions import HTTPException
@@ -17,6 +17,7 @@ from flask import (
     url_for,
 )
 
+from . import daily_batches as dbatch
 from . import db, importer, intervals as iv
 from .outage_logic import (
     DataError, Outage, Tree, analyze_outage, check_tree, validate_all,
@@ -50,6 +51,16 @@ def duration_label(minutes: int) -> str:
 
 def household_minutes_label(value: int) -> str:
     return f"{int(value):,} 户·分钟"
+
+
+def number_label(value: object) -> str:
+    """纯整数千分位（用于差额表，负号保留）。"""
+    return f"{int(value):,}"
+
+
+def signed_number_label(value: object) -> str:
+    number = int(value)
+    return f"+{number:,}" if number > 0 else f"{number:,}"
 
 
 # ---------------------------------------------------------------- ledger ops
@@ -355,6 +366,8 @@ def create_app(config: Optional[dict] = None) -> Flask:
     app.jinja_env.filters["minute_utc"] = minute_to_utc
     app.jinja_env.filters["duration"] = duration_label
     app.jinja_env.filters["hhmin"] = household_minutes_label
+    app.jinja_env.filters["num"] = number_label
+    app.jinja_env.filters["signed_num"] = signed_number_label
 
     def get_conn() -> sqlite3.Connection:
         return db.connect(app.config["DATABASE_PATH"])
@@ -387,6 +400,10 @@ def create_app(config: Optional[dict] = None) -> Flask:
             snapshot = db.load_snapshot(conn)
             latest = db.latest_import(conn)
             history = db.recent_history(conn)
+            batch_count = dbatch.count_batches(conn)
+            recon_total = conn.execute(
+                "SELECT COUNT(*) AS n FROM reconciliations"
+            ).fetchone()["n"]
             tree_error = None
             if snapshot.tree is not None:
                 try:
@@ -403,6 +420,7 @@ def create_app(config: Optional[dict] = None) -> Flask:
             "index.html",
             snapshot=snapshot, latest=latest, history=history,
             tree_error=tree_error, leaf_count=leaf_count, households=households,
+            batch_count=batch_count, recon_count=int(recon_total),
         )
 
     @app.post("/import/tree")
@@ -754,6 +772,245 @@ def create_app(config: Optional[dict] = None) -> Flask:
         finally:
             conn.close()
         return render_template("history.html", snapshot=snapshot, history=history)
+
+    # ================================================== UTC 日批发布与对账
+
+    def _day_workbench(conn: sqlite3.Connection, date_text: str,
+                       reject_message: Optional[str] = None,
+                       status_code: int = 200):
+        """渲染某日发布工作台：当前台账实时预览 + 该日已有批次。"""
+        day = dbatch.parse_utc_date(date_text)
+        date_str = day.isoformat()
+        snapshot = db.load_snapshot(conn)
+        batches = dbatch.batches_for_day(conn, date_str)
+        preview: Optional[List[dict]] = None
+        preview_error: Optional[str] = None
+        if snapshot.tree is None:
+            preview_error = "台账尚未导入馈线树，无法计算当日逐末端明细。"
+        else:
+            try:
+                preview = dbatch.compute_day_rows(
+                    snapshot.tree, snapshot.active_logic_outages(), day)
+            except DataError as exc:
+                preview_error = str(exc)
+        fingerprint = dbatch.ledger_fingerprint(snapshot) if snapshot.tree else ""
+        return render_template(
+            "day_workbench.html",
+            snapshot=snapshot, day=day, date_text=date_str,
+            preview=preview, preview_error=preview_error,
+            batches=batches, fingerprint=fingerprint,
+            reject_message=reject_message,
+        ), status_code
+
+    @app.get("/batches")
+    def batches_list():
+        conn = get_conn()
+        try:
+            snapshot = db.load_snapshot(conn)
+            batches = dbatch.list_batches(conn)
+            recent_recons = dbatch.list_reconciliations(conn, limit=8)
+        finally:
+            conn.close()
+        day_groups: List[Tuple[str, List[dict]]] = []
+        grouped: Dict[str, List[dict]] = {}
+        for batch in batches:
+            grouped.setdefault(batch["utc_date"], []).append(batch)
+        for day_str in sorted(grouped, reverse=True):
+            day_groups.append((day_str, grouped[day_str]))
+        return render_template(
+            "batches.html", snapshot=snapshot, batches=batches,
+            day_groups=day_groups, recent_recons=recent_recons,
+        )
+
+    @app.get("/days")
+    def days_entry():
+        date_text = request.args.get("date", "").strip() or \
+            datetime.now(timezone.utc).date().isoformat()
+        return redirect(url_for("day_workbench", date_text=date_text))
+
+    @app.get("/days/<date_text>")
+    def day_workbench(date_text: str):
+        try:
+            dbatch.parse_utc_date(date_text)
+        except DataError as exc:
+            return render_template("error.html", title="日期无效",
+                                   message=str(exc)), 400
+        conn = get_conn()
+        try:
+            body, code = _day_workbench(conn, date_text)
+        finally:
+            conn.close()
+        return body, code
+
+    @app.post("/days/<date_text>/publish")
+    def day_publish(date_text: str):
+        base_version = request.form.get("base_version", "")
+        note = request.form.get("note") or None
+        conn = get_conn()
+        try:
+            try:
+                batch = dbatch.publish_day(
+                    conn, date_text, base_version, note=note)
+            except dbatch.StalePublishError as exc:
+                # 台账已变：本次发布退回（400 + 最新台账预览），不产生批次。
+                body, code = _day_workbench(
+                    conn, date_text, reject_message=str(exc), status_code=400)
+                return body, code
+            except DataError as exc:
+                body, code = _day_workbench(
+                    conn, date_text,
+                    reject_message=f"发布未生效：{exc}", status_code=400)
+                return body, code
+        finally:
+            conn.close()
+        flash(
+            f"已发布 {batch['utc_date']}（UTC）逐末端明细批次 "
+            f"{batch['batch_no']}，依据台账 v{batch['ledger_version']}。",
+            "ok",
+        )
+        return redirect(url_for("batch_detail", batch_no=batch["batch_no"]))
+
+    @app.get("/batches/<batch_no>")
+    def batch_detail(batch_no: str):
+        conn = get_conn()
+        try:
+            batch = dbatch.get_batch(conn, batch_no)
+            if batch is None:
+                return render_template(
+                    "error.html", title="未找到日批",
+                    message=f"没有批号为 {batch_no} 的已发布批次。",
+                ), 404
+            rows = dbatch.get_batch_rows(conn, batch_no)
+            snapshot = db.load_snapshot(conn)
+        finally:
+            conn.close()
+        return render_template(
+            "batch_detail.html", snapshot=snapshot, batch=batch, rows=rows)
+
+    def _batch_csv_rows(batch: dict, rows: Sequence[dict]) -> List[list]:
+        data_rows = []
+        for r in rows:
+            merged = "|".join(f"[{s},{e})" for s, e in r["intervals"])
+            contrib_ids = ";".join(c["outage_id"] for c in r["contributions"])
+            contrib_detail = "|".join(
+                f"{c['outage_id']}@{c['node']}:"
+                + ",".join(f"[{s},{e})" for s, e in c["intervals"])
+                for c in r["contributions"]
+            )
+            data_rows.append([
+                batch["batch_no"], batch["utc_date"], batch["seq"],
+                batch["ledger_version"], batch["ledger_fingerprint"],
+                r["leaf"], r["households"], r["outage_minutes"],
+                r["household_minutes"], merged, contrib_ids, contrib_detail,
+            ])
+        return data_rows
+
+    BATCH_CSV_HEADER = [
+        "batch_no", "utc_date", "seq", "ledger_version",
+        "ledger_fingerprint", "leaf", "households", "outage_minutes",
+        "household_minutes", "merged_day_intervals", "contributing_outage_ids",
+        "contribution_intervals",
+    ]
+
+    @app.get("/download/batch/<batch_no>.csv")
+    def download_batch_csv(batch_no: str):
+        conn = get_conn()
+        try:
+            batch = dbatch.get_batch(conn, batch_no)
+            if batch is None:
+                abort(404, description=f"未知批次：{batch_no}")
+            rows = dbatch.get_batch_rows(conn, batch_no)
+            data_rows = _batch_csv_rows(batch, rows)
+        finally:
+            conn.close()
+        return _csv_response(
+            data_rows, BATCH_CSV_HEADER, f"{batch_no}_detail.csv")
+
+    @app.get("/download/batch/<batch_no>.json")
+    def download_batch_json(batch_no: str):
+        conn = get_conn()
+        try:
+            batch = dbatch.get_batch(conn, batch_no)
+            if batch is None:
+                abort(404, description=f"未知批次：{batch_no}")
+            rows = dbatch.get_batch_rows(conn, batch_no)
+        finally:
+            conn.close()
+        payload = {
+            "batch": batch,
+            "computation": (
+                "每个末端沿 leaf→root 路径上的生效停运单与 UTC 当日窗口求交，"
+                "区间合并去重得失电分钟，乘以该批台账版本的末端户数。"
+            ),
+            "rows": rows,
+        }
+        return Response(
+            json.dumps(payload, ensure_ascii=False, indent=2),
+            mimetype="application/json; charset=utf-8",
+            headers={"Content-Disposition":
+                    f'attachment; filename="{batch_no}_detail.json"'},
+        )
+
+    @app.get("/reconcile")
+    def reconcile_form():
+        conn = get_conn()
+        try:
+            snapshot = db.load_snapshot(conn)
+            recent = dbatch.list_reconciliations(conn, limit=20)
+        finally:
+            conn.close()
+        form = {
+            "start_date": request.args.get("start_date", "").strip(),
+            "end_date": request.args.get("end_date", "").strip(),
+            "batch_refs": request.args.get("batch_refs", ""),
+        }
+        return render_template("reconcile.html", snapshot=snapshot,
+                               recent=recent, form=form, error=None)
+
+    @app.post("/reconcile")
+    def reconcile_create():
+        start_date = request.form.get("start_date", "").strip()
+        end_date = request.form.get("end_date", "").strip()
+        refs_text = request.form.get("batch_refs", "")
+        refs = dbatch.parse_batch_refs(refs_text)
+        conn = get_conn()
+        try:
+            try:
+                recon = dbatch.create_reconciliation(
+                    conn, start_date, end_date, refs)
+            except DataError as exc:
+                snapshot = db.load_snapshot(conn)
+                recent = dbatch.list_reconciliations(conn, limit=20)
+                return render_template(
+                    "reconcile.html", snapshot=snapshot, recent=recent,
+                    form={"start_date": start_date, "end_date": end_date,
+                          "batch_refs": refs_text},
+                    error=str(exc)), 400
+        finally:
+            conn.close()
+        if recon["status"] == "missing_days":
+            flash(
+                f"对账已建立：范围内 {len(recon['missing_days'])} 个日期尚未发布，"
+                "已列出缺日，本次暂不给出差额。", "warn")
+        else:
+            flash("对账完成：已钉住创建时的已发布状态并按末端计算应补扣户分钟。",
+                  "ok")
+        return redirect(url_for("reconcile_result", recon_id=recon["recon_id"]))
+
+    @app.get("/reconcile/<int:recon_id>")
+    def reconcile_result(recon_id: int):
+        conn = get_conn()
+        try:
+            recon = dbatch.get_reconciliation(conn, recon_id)
+            if recon is None:
+                snapshot = db.load_snapshot(conn)
+                return render_template("error.html", title="未找到对账记录",
+                                       message=f"没有编号为 {recon_id} 的对账。"), 404
+            snapshot = db.load_snapshot(conn)
+        finally:
+            conn.close()
+        return render_template("reconcile_result.html", snapshot=snapshot,
+                               recon=recon)
 
     return app
 
